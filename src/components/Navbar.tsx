@@ -1,6 +1,7 @@
 import React from 'react';
 import { Car, Shield, User } from 'lucide-react';
 import { CHALO_WHATSAPP_NUMBER } from '../lib/supabase';
+import { OUTSTATION_ENABLED } from '../config';
 
 export type AppRoute = '/' | '/driver' | '/admin';
 
@@ -34,7 +35,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isRiderRoute = !isDriverRoute && !isAdminRoute;
 
   const whatsappUrl = `https://wa.me/${CHALO_WHATSAPP_NUMBER}?text=${encodeURIComponent(
-    'Hello Chalo Cabs Rewa, I need assistance with an outstation cab.'
+    OUTSTATION_ENABLED
+      ? 'Hello Chalo Cabs Rewa, I need assistance with an outstation cab.'
+      : 'Hello Chalo Rewa, I need assistance with a ride.'
   )}`;
 
   return (
@@ -46,7 +49,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             onClick={onReset || (() => onNavigate('/'))}
             className="flex items-center gap-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-lg py-1 cursor-pointer shrink-0"
-            aria-label="CHALO Rewa Outstation Cabs"
+            aria-label={OUTSTATION_ENABLED ? 'CHALO Rewa Outstation Cabs' : 'CHALO Rewa Rides'}
           >
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/10 border border-[#262626] flex items-center justify-center text-white shrink-0">
               <Car className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.2]" />

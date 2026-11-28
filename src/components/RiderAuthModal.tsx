@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { OUTSTATION_ENABLED } from '../config';
 import { cleanPhone, isValidIndianPhone } from '../utils/format';
 import { X, Lock, Mail, User, Phone, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react';
 
@@ -151,7 +152,7 @@ export const RiderAuthModal: React.FC<RiderAuthModalProps> = ({
           </h2>
           <p className="text-xs text-[#A3A3A3]">
             {subtitle || (mode === 'signin' 
-              ? 'Access your saved outstation trips and manage bookings.' 
+              ? (OUTSTATION_ENABLED ? 'Access your saved outstation trips and manage bookings.' : 'Access your saved trips and manage bookings.')
               : 'Save your details for faster booking and trip tracking.')}
           </p>
         </div>

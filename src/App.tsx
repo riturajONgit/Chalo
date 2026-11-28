@@ -12,7 +12,8 @@ import { RateCard } from './components/RateCard';
 import { TripAlertsCard } from './components/TripAlertsCard';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { VehicleType, TripType, DESTINATIONS, supabase } from './lib/supabase';
-import { Shield, Clock, Award, MapPin } from 'lucide-react';
+import { OUTSTATION_ENABLED } from './config';
+import { Shield, Clock, Award, MapPin, CheckCircle2, Users } from 'lucide-react';
 
 interface ConfirmedBooking {
   bookingCode: string;
@@ -28,6 +29,8 @@ interface ConfirmedBooking {
   pickupWhen: string;
   pickupLat?: number | null;
   pickupLng?: number | null;
+  dropLat?: number | null;
+  dropLng?: number | null;
   isGuestBooking?: boolean;
 }
 
@@ -227,6 +230,8 @@ export default function App() {
               pickupWhen={confirmedBooking.pickupWhen}
               pickupLat={confirmedBooking.pickupLat}
               pickupLng={confirmedBooking.pickupLng}
+              dropLat={confirmedBooking.dropLat}
+              dropLng={confirmedBooking.dropLng}
               isGuestBooking={confirmedBooking.isGuestBooking}
               onBookAnother={handleBookAnother}
               onCheckBooking={(code, phone) => {
@@ -276,34 +281,60 @@ export default function App() {
               {/* Header Hero Title */}
               <div className="space-y-1.5 text-left pt-1">
                 <span className="text-[11px] uppercase tracking-wider font-semibold text-[#F59E0B] block">
-                  Direct Outstation Cabs · Rewa (M.P.)
+                  {OUTSTATION_ENABLED
+                    ? 'Direct Outstation Cabs · Rewa (M.P.)'
+                    : 'IN-CITY RIDES · REWA (M.P.)'}
                 </span>
                 <h1 className="text-[28px] font-bold tracking-tight text-white leading-tight">
-                  Book Outstation Cabs from Rewa
+                  {OUTSTATION_ENABLED
+                    ? 'Book Outstation Cabs from Rewa'
+                    : 'Book an auto or bike in Rewa'}
                 </h1>
                 <p className="text-sm text-[#A3A3A3] max-w-xl">
-                  Guaranteed upfront pricing to Prayagraj, Varanasi, Satna, Jabalpur, Khajuraho & Bhopal. No advance payment required.
+                  {OUTSTATION_ENABLED
+                    ? 'Guaranteed upfront pricing to Prayagraj, Varanasi, Satna, Jabalpur, Khajuraho & Bhopal. No advance payment required.'
+                    : 'Fixed fares for autos and bikes across Rewa city and nearby areas. Pay the driver after the ride.'}
                 </p>
               </div>
 
               {/* Value Props Row */}
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-4 text-center">
-                <div className="bg-[#141414] border border-[#262626] rounded-xl p-3 sm:p-4">
-                  <Shield className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
-                  <p className="text-xs font-bold text-white">Guaranteed Fare</p>
-                  <p className="text-[10px] text-[#A3A3A3] mt-0.5">Fixed quote before ride</p>
+              {OUTSTATION_ENABLED ? (
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-4 text-center">
+                  <div className="bg-[#141414] border border-[#262626] rounded-xl p-3 sm:p-4">
+                    <Shield className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-white">Guaranteed Fare</p>
+                    <p className="text-[10px] text-[#A3A3A3] mt-0.5">Fixed quote before ride</p>
+                  </div>
+                  <div className="bg-[#141414] border border-[#262626] rounded-xl p-3 sm:p-4">
+                    <Clock className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-white">On-Time Pickup</p>
+                    <p className="text-[10px] text-[#A3A3A3] mt-0.5">Doorstep in Rewa</p>
+                  </div>
+                  <div className="bg-[#141414] border border-[#262626] rounded-xl p-3 sm:p-4">
+                    <Award className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-white">AC Vehicles</p>
+                    <p className="text-[10px] text-[#A3A3A3] mt-0.5">Clean Sedans & SUVs</p>
+                  </div>
                 </div>
-                <div className="bg-[#141414] border border-[#262626] rounded-xl p-3 sm:p-4">
-                  <Clock className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
-                  <p className="text-xs font-bold text-white">On-Time Pickup</p>
-                  <p className="text-[10px] text-[#A3A3A3] mt-0.5">Doorstep in Rewa</p>
+              ) : (
+                <div className="grid grid-cols-3 gap-2 sm:gap-4 text-center">
+                  <div className="bg-[#141414] border border-[#262626] rounded-xl p-2.5 sm:p-4">
+                    <Shield className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-white leading-snug">Fixed fare</p>
+                    <p className="text-[10px] text-[#A3A3A3] mt-0.5 leading-snug">Know the price before you book</p>
+                  </div>
+                  <div className="bg-[#141414] border border-[#262626] rounded-xl p-2.5 sm:p-4">
+                    <CheckCircle2 className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-white leading-snug">Confirmed driver</p>
+                    <p className="text-[10px] text-[#A3A3A3] mt-0.5 leading-snug">We confirm your driver on WhatsApp</p>
+                  </div>
+                  <div className="bg-[#141414] border border-[#262626] rounded-xl p-2.5 sm:p-4">
+                    <Users className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-white leading-snug">Local drivers</p>
+                    <p className="text-[10px] text-[#A3A3A3] mt-0.5 leading-snug">Verified Rewa drivers</p>
+                  </div>
                 </div>
-                <div className="bg-[#141414] border border-[#262626] rounded-xl p-3 sm:p-4">
-                  <Award className="w-4 h-4 text-[#F59E0B] mx-auto mb-1.5" />
-                  <p className="text-xs font-bold text-white">AC Vehicles</p>
-                  <p className="text-[10px] text-[#A3A3A3] mt-0.5">Clean Sedans & SUVs</p>
-                </div>
-              </div>
+              )}
 
               {/* Booking Form Screen */}
               <BookingForm 
@@ -327,14 +358,16 @@ export default function App() {
                 />
               )}
 
-              {/* Rate Card: Its own section below the form (stacked on mobile, 3-column grid on desktop) */}
-              <RateCard 
-                selectedDestination={selectedCityFromRateCard}
-                onSelectRoute={(city) => {
-                  setSelectedCityFromRateCard(city);
-                  window.scrollTo({ top: 120, behavior: 'smooth' });
-                }}
-              />
+              {/* Rate Card: Its own section below the form (outstation only) */}
+              {OUTSTATION_ENABLED && (
+                <RateCard 
+                  selectedDestination={selectedCityFromRateCard}
+                  onSelectRoute={(city) => {
+                    setSelectedCityFromRateCard(city);
+                    window.scrollTo({ top: 120, behavior: 'smooth' });
+                  }}
+                />
+              )}
 
               {/* Rider Auth Modal */}
               <RiderAuthModal
@@ -354,7 +387,9 @@ export default function App() {
       <footer className="mt-auto border-t border-[#262626] py-6 pb-24 md:pb-8 px-4 bg-[#0A0A0A] text-center text-xs text-[#A3A3A3]">
         <div className="max-w-[1200px] mx-auto space-y-2">
           <p className="font-semibold text-white">
-            Chalo Outstation Cabs · Serving Rewa, Madhya Pradesh
+            {OUTSTATION_ENABLED
+              ? 'Chalo Outstation Cabs · Serving Rewa, Madhya Pradesh'
+              : 'Chalo Rides · Serving Rewa, Madhya Pradesh'}
           </p>
           <p className="text-[11px] text-[#A3A3A3]">
             Proudly made in Rewa by <span className="text-[#F59E0B] font-bold">WHITE TIGER</span>

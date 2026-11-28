@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { supabase, CHALO_WHATSAPP_NUMBER } from '../lib/supabase';
+import { OUTSTATION_ENABLED } from '../config';
 import { formatRupees, formatISTSchedule, cleanPhone, isValidIndianPhone } from '../utils/format';
 import { 
   Search, 
@@ -38,6 +39,8 @@ export interface BookingLookupResult {
   vehicle_reg: string | null;
   pickup_lat?: number | null;
   pickup_lng?: number | null;
+  drop_lat?: number | null;
+  drop_lng?: number | null;
 }
 
 interface CheckBookingProps {
@@ -312,7 +315,7 @@ export const CheckBooking: React.FC<CheckBookingProps> = ({
           className="inline-flex items-center gap-2 text-xs font-semibold text-[#A3A3A3] hover:text-white transition-colors min-h-[44px] py-1 px-2 rounded-lg cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Back to Book a Cab</span>
+          <span>{OUTSTATION_ENABLED ? 'Back to Book a Cab' : 'Back to Book a Ride'}</span>
         </button>
       </div>
 
@@ -440,7 +443,7 @@ export const CheckBooking: React.FC<CheckBookingProps> = ({
               onClick={onBack}
               className="text-xs font-semibold text-white hover:text-neutral-300 underline min-h-[44px] px-3 py-1 cursor-pointer"
             >
-              Need to book a new cab? Click here
+              {OUTSTATION_ENABLED ? 'Need to book a new cab? Click here' : 'Need to book a new ride? Click here'}
             </button>
           </div>
         </div>
@@ -518,13 +521,21 @@ export const CheckBooking: React.FC<CheckBookingProps> = ({
                 </div>
               </div>
 
-              {/* Fare Display: large in saffron (32px), with "Guaranteed fare" beneath */}
+              {/* Fare Display: large in saffron (32px) */}
               <div className="text-right shrink-0">
                 <span className="text-[32px] font-bold text-[#F59E0B] leading-none tabular-nums block">
                   {formatRupees(booking.fare_quote)}
                 </span>
-                <span className="block text-[11px] text-[#A3A3A3] font-medium mt-1">Guaranteed fare</span>
-                <span className="text-[10px] text-[#A3A3A3] block">Pay after ride</span>
+                {['auto', 'bike'].includes((booking.vehicle_type || '').toLowerCase()) ? (
+                  <span className="block text-[11px] text-[#A3A3A3] font-medium mt-1">
+                    Pay the driver after the ride
+                  </span>
+                ) : (
+                  <>
+                    <span className="block text-[11px] text-[#A3A3A3] font-medium mt-1">Guaranteed fare</span>
+                    <span className="text-[10px] text-[#A3A3A3] block">Pay after ride</span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -550,7 +561,7 @@ export const CheckBooking: React.FC<CheckBookingProps> = ({
                   <MapPin className="w-4 h-4 text-white shrink-0 mt-0.5" />
                   <div>
                     <span className="text-[10px] text-[#A3A3A3] uppercase font-semibold block">Pickup Location</span>
-                    <span className="text-white">{booking.pickup_address}</span>
+                    <span className="text-white block">{booking.pickup_address}</span>
                     {booking.pickup_lat != null && booking.pickup_lng != null && (
                       <a
                         href={`https://www.google.com/maps?q=${booking.pickup_lat},${booking.pickup_lng}`}
@@ -571,7 +582,18 @@ export const CheckBooking: React.FC<CheckBookingProps> = ({
                   <MapPin className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
                   <div>
                     <span className="text-[10px] text-[#A3A3A3] uppercase font-semibold block">Drop Location</span>
-                    <span className="text-white">{booking.drop_address}</span>
+                    <span className="text-white block">{booking.drop_address}</span>
+                    {booking.drop_lat != null && booking.drop_lng != null && (
+                      <a
+                        href={`https://www.google.com/maps?q=${booking.drop_lat},${booking.drop_lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F59E0B] hover:text-white transition-colors mt-1 underline underline-offset-2 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open drop in Maps</span>
+                      </a>
+                    )}
                   </div>
                 </div>
               )}

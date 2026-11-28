@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useId } from 'react';
+import React, { useState, useEffect, useCallback, useId, useRef } from 'react';
 import { 
   Calendar, 
   User, 
@@ -13,7 +13,8 @@ import {
   Crosshair, 
   CheckCircle2, 
   X,
-  ChevronUp
+  ChevronUp,
+  MapPin
 } from 'lucide-react';
 import { 
   supabase, 
@@ -23,9 +24,11 @@ import {
   DestinationItem,
   OUTSTATION_DESTINATIONS
 } from '../lib/supabase';
+import { OUTSTATION_ENABLED } from '../config';
 import { formatRupees, isValidIndianPhone, cleanPhone, formatFriendlyDate } from '../utils/format';
 import { SedanIcon, SuvIcon, AutoIcon, BikeIcon, VehicleIcon } from './VehicleIcons';
 import { PlaceSearchInput } from './PlaceSearchInput';
+import { DropMapPicker, getDestinationCenter } from './DropMapPicker';
 
 interface BookingFormProps {
   onSuccess: (bookingData: {
@@ -42,6 +45,8 @@ interface BookingFormProps {
     pickupWhen: string;
     pickupLat?: number | null;
     pickupLng?: number | null;
+    dropLat?: number | null;
+    dropLng?: number | null;
     isGuestBooking?: boolean;
   }) => void;
   onOpenCheckBooking?: () => void;
@@ -58,8 +63,8 @@ export const BookingForm: React.FC<BookingFormProps> = ({
   const riderPhoneId = useId();
 
   // Form State
-  const [toCity, setToCity] = useState<string>('Prayagraj');
-  const [vehicleType, setVehicleType] = useState<VehicleType>('sedan');
+  const [toCity, setToCity] = useState<string>(OUTSTATION_ENABLED ? 'Prayagraj' : '');
+  const [vehicleType, setVehicleType] = useState<VehicleType>(OUTSTATION_ENABLED ? 'sedan' : 'auto');
   const [tripType, setTripType] = useState<TripType>('one_way');
   const [pickupAddress, setPickupAddress] = useState<string>('');
   const [dropAddress, setDropAddress] = useState<string>('');
@@ -67,17 +72,21 @@ export const BookingForm: React.FC<BookingFormProps> = ({
   // Mobile Fare Summary Modal / Sheet
   const [showMobileFareSummary, setShowMobileFareSummary] = useState<boolean>(false);
 
-  // Sync external selection if clicked from RateCard
+  // Sync external selection if clicked from RateCard (outstation only)
   useEffect(() => {
-    if (externalSelectedCity) {
+    if (OUTSTATION_ENABLED && externalSelectedCity) {
       setToCity(externalSelectedCity);
     }
   }, [externalSelectedCity]);
 
-  // Geolocation State
+  // Geolocation State (Pickup)
   const [pickupCoords, setPickupCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationError, setLocationError] = useState<string | null>(null);
+
+  // Drop Map Picker State (In-city)
+  const [showDropMap, setShowDropMap] = useState<boolean>(false);
+  const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Tapping "Use my current location" calls navigator.geolocation.getCurrentPosition with enableHighAccuracy: true and 15s timeout
   const handleGetCurrentLocation = () => {
@@ -188,81 +197,98 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     };
   }, []);
 
-  // Cache of destinations per vehicle:
-  // For Sedan and SUV, keep 6 outstation cities.
-  // For Auto and Bike, get destination list from supabase.rpc('list_destinations', { p_vehicle })
-  const [destinationsMap, setDestinationsMap] = useState<Record<string, DestinationItem[]>>({
-    sedan: OUTSTATION_DESTINATIONS,
-    suv: OUTSTATION_DESTINATIONS,
-  });
+  // Active destination list loaded from supabase.rpc('list_destinations', { p_vehicle }) for Auto/Bike
+  // (No hardcoded outstation list used when OUTSTATION_ENABLED is false)
+  const [rawDestinations, setRawDestinations] = useState<DestinationItem[]>(() =>
+    OUTSTATION_ENABLED ? OUTSTATION_DESTINATIONS : []
+  );
+  const [destinationsLoading, setDestinationsLoading] = useState<boolean>(!OUTSTATION_ENABLED);
+  const [destinationsError, setDestinationsError] = useState<string | null>(null);
+  const destRequestIdRef = useRef<number>(0);
+  const toCityRef = useRef<string>(toCity);
+  toCityRef.current = toCity;
 
-  // Preload destinations for Auto and Bike on mount
-  useEffect(() => {
-    let isMounted = true;
-    Promise.all([
-      supabase.rpc('list_destinations', { p_vehicle: 'auto' }),
-      supabase.rpc('list_destinations', { p_vehicle: 'bike' }),
-    ])
-      .then(([autoRes, bikeRes]) => {
-        if (!isMounted) return;
-        setDestinationsMap((prev) => ({
-          ...prev,
-          ...(Array.isArray(autoRes.data)
-            ? { auto: [...autoRes.data].sort((a, b) => (Number(a.km) || 0) - (Number(b.km) || 0)) }
-            : {}),
-          ...(Array.isArray(bikeRes.data)
-            ? { bike: [...bikeRes.data].sort((a, b) => (Number(a.km) || 0) - (Number(b.km) || 0)) }
-            : {}),
-        }));
-      })
-      .catch((err) => {
-        console.warn('Preload destinations notice:', err);
+  const loadDestinations = useCallback(async (vehicle: VehicleType) => {
+    // Outstation Sedan/SUV only when OUTSTATION_ENABLED is true
+    if (OUTSTATION_ENABLED && vehicle !== 'auto' && vehicle !== 'bike') {
+      destRequestIdRef.current += 1;
+      setRawDestinations(OUTSTATION_DESTINATIONS);
+      setDestinationsLoading(false);
+      setDestinationsError(null);
+      return;
+    }
+
+    const requestId = ++destRequestIdRef.current;
+    setDestinationsLoading(true);
+    setDestinationsError(null);
+
+    try {
+      const { data, error } = await supabase.rpc('list_destinations', {
+        p_vehicle: vehicle,
       });
 
-    return () => {
-      isMounted = false;
-    };
+      if (requestId !== destRequestIdRef.current) return;
+
+      if (error || !Array.isArray(data)) {
+        throw new Error(error?.message || 'Failed to load destinations');
+      }
+
+      const sorted: DestinationItem[] = [...data].sort(
+        (a, b) => (Number(a.km) || 0) - (Number(b.km) || 0)
+      );
+      setRawDestinations(sorted);
+      setDestinationsError(null);
+
+      // Clear selected destination if it is not bookable for this vehicle
+      const activeDest = toCityRef.current;
+      if (activeDest) {
+        const match = sorted.find((d) => d.destination === activeDest);
+        if (!match || !match.bookable) {
+          setToCity('');
+          setDropAddress('');
+          setDropCoords(null);
+          setFare(null);
+          setFareError(null);
+        }
+      }
+    } catch (err) {
+      if (requestId !== destRequestIdRef.current) return;
+      console.warn('list_destinations error:', err);
+      setRawDestinations([]);
+      setDestinationsError("Couldn't load destinations. Check your connection and try again.");
+    } finally {
+      if (requestId === destRequestIdRef.current) {
+        setDestinationsLoading(false);
+      }
+    }
   }, []);
 
-  // Active destinations list in km order
-  const currentDestinations: DestinationItem[] = 
-    destinationsMap[vehicleType] || (vehicleType === 'auto' || vehicleType === 'bike' ? [] : OUTSTATION_DESTINATIONS);
+  // Load destinations immediately on mount (defaults to Auto in-city) and whenever vehicle changes
+  useEffect(() => {
+    loadDestinations(vehicleType);
+  }, [vehicleType, loadDestinations]);
 
+  // When OUTSTATION_ENABLED is false: show bookable=true, plus greyed-out "Coming soon" for bookable=false under 20 km
+  const currentDestinations: DestinationItem[] = OUTSTATION_ENABLED
+    ? rawDestinations
+    : rawDestinations.filter((item) => item.bookable || (item.km != null && Number(item.km) < 20));
+
+  const bookableDestinationsCount = currentDestinations.filter((item) => item.bookable).length;
   const selectedDestItem = currentDestinations.find((d) => d.destination === toCity);
+  const isInCity = !OUTSTATION_ENABLED || vehicleType === 'auto' || vehicleType === 'bike';
+  const activeVehicleDisplayName =
+    vehicleType === 'auto'
+      ? 'Auto'
+      : vehicleType === 'bike'
+      ? 'Bike'
+      : vehicleType === 'suv'
+      ? 'SUV'
+      : 'Sedan';
 
-  // When vehicle changes:
-  // - Auto and Bike: get destination list from supabase.rpc('list_destinations', { p_vehicle })
-  // - Sedan and SUV: keep the 6 outstation cities as they are
-  // - Clear selected destination if it's not bookable for the new vehicle
-  const handleVehicleSelect = async (newVehicle: VehicleType) => {
+  // When vehicle changes, update vehicleType (effect triggers list_destinations RPC)
+  const handleVehicleSelect = (newVehicle: VehicleType) => {
     setVehicleType(newVehicle);
     setSubmitError(null);
-
-    let newDestList: DestinationItem[] = destinationsMap[newVehicle];
-    if (!newDestList && (newVehicle === 'auto' || newVehicle === 'bike')) {
-      try {
-        const { data, error } = await supabase.rpc('list_destinations', { p_vehicle: newVehicle });
-        if (!error && Array.isArray(data)) {
-          newDestList = [...data].sort((a, b) => (Number(a.km) || 0) - (Number(b.km) || 0));
-          setDestinationsMap((prev) => ({ ...prev, [newVehicle]: newDestList }));
-        } else {
-          newDestList = [];
-        }
-      } catch {
-        newDestList = [];
-      }
-    } else if (!newDestList) {
-      newDestList = OUTSTATION_DESTINATIONS;
-    }
-
-    // Clear selected destination if it's not bookable for the new vehicle
-    const targetDest = newDestList.find((d) => d.destination === toCity);
-    if (!targetDest || !targetDest.bookable) {
-      setToCity('');
-      setDropAddress('');
-      setFare(null);
-      setFareError(null);
-    }
   };
 
   // Fetch live fare quote via RPC - strictly required from quote_fare RPC, never hardcoded
@@ -364,7 +390,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     try {
       const isoTimestamp = new Date(pickupWhen).toISOString();
 
-      const { data, error } = await supabase.rpc('create_booking_with_location', {
+      const { data, error } = await supabase.rpc('create_booking_with_points', {
         p_name: riderName.trim(),
         p_phone: cleanedPhone,
         p_pickup: pickupAddress.trim(),
@@ -374,8 +400,10 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         p_vehicle: vehicleType,
         p_trip: tripType,
         p_when: isoTimestamp,
-        p_lat: pickupCoords ? pickupCoords.lat : null,
-        p_lng: pickupCoords ? pickupCoords.lng : null,
+        p_pickup_lat: pickupCoords ? pickupCoords.lat : null,
+        p_pickup_lng: pickupCoords ? pickupCoords.lng : null,
+        p_drop_lat: dropCoords ? dropCoords.lat : null,
+        p_drop_lng: dropCoords ? dropCoords.lng : null,
       });
 
       if (error) {
@@ -404,6 +432,8 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         pickupWhen: isoTimestamp,
         pickupLat: pickupCoords ? pickupCoords.lat : null,
         pickupLng: pickupCoords ? pickupCoords.lng : null,
+        dropLat: dropCoords ? dropCoords.lat : null,
+        dropLng: dropCoords ? dropCoords.lng : null,
         isGuestBooking: isGuest,
       });
     } catch (err: any) {
@@ -437,7 +467,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
       {/* Route & Fare Heading */}
       <div className="flex items-start justify-between gap-3 border-b border-[#262626] pb-4">
         {/* Route Line */}
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-start gap-2.5 min-w-0">
           <div className="flex flex-col items-center pt-1 shrink-0">
             <div className="w-2.5 h-2.5 rounded-full bg-white shadow-sm" />
             <div className="w-0.5 h-6 bg-[#262626] my-0.5" />
@@ -499,8 +529,8 @@ export const BookingForm: React.FC<BookingFormProps> = ({
               <span className="text-[32px] font-bold text-[#F59E0B] leading-none tabular-nums block">
                 {formatRupees(fare)}
               </span>
-              <span className="block text-[11px] text-[#A3A3A3] font-medium mt-1 max-w-[200px]">
-                Tolls, state tax and driver allowance included
+              <span className="block text-[11px] text-[#A3A3A3] font-medium mt-1 max-w-[155px] sm:max-w-[200px]">
+                {isInCity ? 'Pay the driver after the ride' : 'Tolls, state tax and driver allowance included'}
               </span>
             </div>
           ) : null}
@@ -524,68 +554,76 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         </div>
       )}
 
-      {/* Included in your fare & Not included */}
-      <div className="space-y-4 pt-1">
-        {/* Included in your fare */}
-        <div>
-          <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#22c55e] flex items-center gap-1.5 mb-2">
-            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>Included in your fare</span>
-          </h4>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#A3A3A3]">
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
-              <span>AC vehicle and driver</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
-              <span>Fuel</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
-              <span>Tolls (included in the fare)</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
-              <span>State tax</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
-              <span>Permits</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
-              <span>Driver allowance</span>
+      {/* Included in your fare & Not included (outstation) vs short in-city note */}
+      {isInCity ? (
+        <div className="pt-1">
+          <p className="text-xs text-[#A3A3A3] leading-relaxed">
+            Fare includes the driver and the route. Waiting time and extra stops are not included.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4 pt-1">
+          {/* Included in your fare */}
+          <div>
+            <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#22c55e] flex items-center gap-1.5 mb-2">
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              <span>Included in your fare</span>
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#A3A3A3]">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                <span>AC vehicle and driver</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                <span>Fuel</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                <span>Tolls (included in the fare)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                <span>State tax</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                <span>Permits</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0" />
+                <span>Driver allowance</span>
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Not included */}
-        <div>
-          <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#EF4444] flex items-center gap-1.5 mb-2">
-            <X className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>Not included</span>
-          </h4>
-          <div className="grid grid-cols-1 gap-2.5 text-xs text-[#A3A3A3]">
-            <div className="flex items-start gap-2.5 text-left">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-              <span className="flex-1 text-left leading-relaxed">Parking</span>
-            </div>
-            <div className="flex items-start gap-2.5 text-left">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-              <span className="flex-1 text-left leading-relaxed">Extra kilometres beyond route: ₹17/km (Sedan), ₹20/km (SUV)</span>
-            </div>
-            <div className="flex items-start gap-2.5 text-left">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-              <span className="flex-1 text-left leading-relaxed">Extra hours beyond booked time: ₹100/hr (Sedan), ₹150/hr (SUV)</span>
-            </div>
-            <div className="flex items-start gap-2.5 text-left">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-              <span className="flex-1 text-left leading-relaxed">Night travel after 11 PM: ₹200 per night</span>
+          {/* Not included */}
+          <div>
+            <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#EF4444] flex items-center gap-1.5 mb-2">
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+              <span>Not included</span>
+            </h4>
+            <div className="grid grid-cols-1 gap-2.5 text-xs text-[#A3A3A3]">
+              <div className="flex items-start gap-2.5 text-left">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                <span className="flex-1 text-left leading-relaxed">Parking</span>
+              </div>
+              <div className="flex items-start gap-2.5 text-left">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                <span className="flex-1 text-left leading-relaxed">Extra kilometres beyond route: ₹17/km (Sedan), ₹20/km (SUV)</span>
+              </div>
+              <div className="flex items-start gap-2.5 text-left">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                <span className="flex-1 text-left leading-relaxed">Extra hours beyond booked time: ₹100/hr (Sedan), ₹150/hr (SUV)</span>
+              </div>
+              <div className="flex items-start gap-2.5 text-left">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                <span className="flex-1 text-left leading-relaxed">Night travel after 11 PM: ₹200 per night</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Book Button (when rendered inside fare card) */}
       {showSubmitBtn && (
@@ -639,65 +677,67 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         {/* Left Column: Form Sections */}
         <div className="lg:col-span-7 space-y-4">
           
-          {/* SECTION 1: Trip Type */}
-          <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
-            <div>
-              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                Step 1 · Journey Mode
-              </span>
-              <h2 className="text-[20px] font-bold text-white tracking-tight">
-                Trip Type
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 p-1 bg-[#0A0A0A] rounded-lg border border-[#262626]">
-              <button
-                type="button"
-                onClick={() => setTripType('one_way')}
-                className={`min-h-[58px] p-3 rounded-lg text-left transition-all flex flex-col justify-center cursor-pointer ${
-                  tripType === 'one_way'
-                    ? 'bg-white text-black font-bold shadow-sm'
-                    : 'text-[#A3A3A3] hover:text-white'
-                }`}
-              >
-                <span className="text-sm font-bold">One Way</span>
-                <span className={`text-[11px] ${tripType === 'one_way' ? 'text-neutral-700 font-medium' : 'text-[#A3A3A3]'}`}>
-                  Get dropped off
+          {/* SECTION 1: Trip Type (Outstation only; in-city is always One Way) */}
+          {OUTSTATION_ENABLED && (
+            <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
+              <div>
+                <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
+                  Step 1 · Journey Mode
                 </span>
-              </button>
+                <h2 className="text-[20px] font-bold text-white tracking-tight">
+                  Trip Type
+                </h2>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setTripType('round_trip')}
-                className={`min-h-[58px] p-3 rounded-lg text-left transition-all flex flex-col justify-center cursor-pointer ${
-                  tripType === 'round_trip'
-                    ? 'bg-white text-black font-bold shadow-sm'
-                    : 'text-[#A3A3A3] hover:text-white'
-                }`}
-              >
-                <span className="text-sm font-bold">Round Trip</span>
-                <span className={`text-[11px] ${tripType === 'round_trip' ? 'text-neutral-700 font-medium' : 'text-[#A3A3A3]'}`}>
-                  Car stays with you until return
-                </span>
-              </button>
+              <div className="grid grid-cols-2 gap-2.5 p-1 bg-[#0A0A0A] rounded-lg border border-[#262626]">
+                <button
+                  type="button"
+                  onClick={() => setTripType('one_way')}
+                  className={`min-h-[58px] p-3 rounded-lg text-left transition-all flex flex-col justify-center cursor-pointer ${
+                    tripType === 'one_way'
+                      ? 'bg-white text-black font-bold shadow-sm'
+                      : 'text-[#A3A3A3] hover:text-white'
+                  }`}
+                >
+                  <span className="text-sm font-bold">One Way</span>
+                  <span className={`text-[11px] ${tripType === 'one_way' ? 'text-neutral-700 font-medium' : 'text-[#A3A3A3]'}`}>
+                    Get dropped off
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTripType('round_trip')}
+                  className={`min-h-[58px] p-3 rounded-lg text-left transition-all flex flex-col justify-center cursor-pointer ${
+                    tripType === 'round_trip'
+                      ? 'bg-white text-black font-bold shadow-sm'
+                      : 'text-[#A3A3A3] hover:text-white'
+                  }`}
+                >
+                  <span className="text-sm font-bold">Round Trip</span>
+                  <span className={`text-[11px] ${tripType === 'round_trip' ? 'text-neutral-700 font-medium' : 'text-[#A3A3A3]'}`}>
+                    Car stays with you until return
+                  </span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* SECTION 2: Destination */}
           <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
             <div>
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                Step 2 · Route Selection
+                {OUTSTATION_ENABLED ? 'Step 2 · Route Selection' : 'Step 1 · Route Selection'}
               </span>
               <h2 className="text-[20px] font-bold text-white tracking-tight">
-                Destination City
+                {OUTSTATION_ENABLED ? 'Destination City' : 'Destination'}
               </h2>
             </div>
 
             <div className="space-y-3">
               <div>
                 <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] mb-1.5">
-                  Pickup City
+                  {OUTSTATION_ENABLED ? 'Pickup City' : 'City'}
                 </label>
                 <div className="px-3.5 py-3 rounded-lg bg-[#0A0A0A] border border-[#262626] text-white text-sm font-medium flex items-center justify-between">
                   <span>Rewa (M.P.)</span>
@@ -707,11 +747,12 @@ export const BookingForm: React.FC<BookingFormProps> = ({
 
               <div>
                 <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] mb-1.5">
-                  Destination City <span className="text-[#F59E0B]">*</span>
+                  {OUTSTATION_ENABLED ? 'Destination City' : 'Destination'} <span className="text-[#F59E0B]">*</span>
                 </label>
                 <div className="relative">
                   <select
                     value={toCity}
+                    disabled={destinationsLoading && currentDestinations.length === 0}
                     onChange={(e) => {
                       const chosen = e.target.value;
                       const item = currentDestinations.find((d) => d.destination === chosen);
@@ -719,16 +760,32 @@ export const BookingForm: React.FC<BookingFormProps> = ({
                         setSubmitError('This route is coming soon. Please choose a nearer destination.');
                         return;
                       }
+                      const previousCity = toCity;
                       setToCity(chosen);
-                      setDropAddress('');
+                      if (OUTSTATION_ENABLED && !isInCity) {
+                        setDropAddress('');
+                        setDropCoords(null);
+                      } else if (chosen) {
+                        // Centre the map on the chosen destination and drop the pin at its approximate centre
+                        const [centerLat, centerLng] = getDestinationCenter(chosen);
+                        setDropCoords({ lat: centerLat, lng: centerLng });
+                        // Pre-fill Drop address with the destination name if empty (or still matching previous destination)
+                        setDropAddress((curr) =>
+                          curr.trim() === '' || curr.trim() === previousCity ? chosen : curr
+                        );
+                      } else {
+                        setDropCoords(null);
+                      }
                       setSubmitError(null);
                     }}
                     className={`w-full px-3.5 py-3 rounded-lg bg-[#0A0A0A] border ${
-                      !toCity ? 'border-[#F59E0B]' : 'border-[#262626]'
-                    } text-white font-medium text-sm focus:outline-none focus:ring-1 focus:ring-white min-h-[48px] appearance-none cursor-pointer pr-10`}
+                      destinationsError ? 'border-[#EF4444]/60' : !toCity ? 'border-[#F59E0B]' : 'border-[#262626]'
+                    } text-white font-medium text-sm focus:outline-none focus:ring-1 focus:ring-white min-h-[48px] appearance-none cursor-pointer pr-10 disabled:opacity-60`}
                   >
                     <option value="" disabled={Boolean(toCity)} className="bg-[#141414] text-[#A3A3A3]">
-                      -- Select Destination --
+                      {destinationsLoading && currentDestinations.length === 0
+                        ? '-- Loading destinations... --'
+                        : '-- Select Destination --'}
                     </option>
                     {currentDestinations.map((item) => (
                       <option
@@ -746,9 +803,95 @@ export const BookingForm: React.FC<BookingFormProps> = ({
                     ))}
                   </select>
                   <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-[#A3A3A3]">
-                    <ArrowRight className="w-4 h-4" />
+                    {destinationsLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B]" />
+                    ) : (
+                      <ArrowRight className="w-4 h-4" />
+                    )}
                   </div>
                 </div>
+
+                {/* Destination count or error with Retry button */}
+                {destinationsError ? (
+                  <div className="mt-2 p-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-[#EF4444] text-xs flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{destinationsError}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadDestinations(vehicleType)}
+                      className="text-xs font-semibold text-white bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded-md inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                ) : destinationsLoading ? (
+                  <p className="mt-1.5 text-xs text-[#A3A3A3]">
+                    Loading destinations for {activeVehicleDisplayName}...
+                  </p>
+                ) : (
+                  <p className="mt-1.5 text-xs text-[#A3A3A3]">
+                    {bookableDestinationsCount}{' '}
+                    {bookableDestinationsCount === 1 ? 'destination' : 'destinations'} available for{' '}
+                    {activeVehicleDisplayName}
+                  </p>
+                )}
+
+                {/* Pick drop on map (in-city rides) */}
+                {isInCity && (
+                  <div className="mt-2.5 space-y-2">
+                    {!showDropMap ? (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDropMap(true);
+                            if (toCity) {
+                              setDropAddress((curr) => (curr.trim() === '' ? toCity : curr));
+                            }
+                          }}
+                          className="text-xs text-white hover:text-[#F59E0B] font-medium inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-transparent hover:bg-white/5 border border-white/15 transition-colors cursor-pointer"
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-[#F59E0B]" />
+                          <span>Pick drop on map</span>
+                        </button>
+
+                        {dropCoords && (
+                          <div className="flex items-center justify-between gap-2 px-1">
+                            <span className="text-xs text-[#22c55e] font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>Drop pin set</span>
+                              <span className="text-[11px] font-normal font-mono text-[#A3A3A3]">
+                                {dropCoords.lat.toFixed(5)}, {dropCoords.lng.toFixed(5)}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setDropCoords(null)}
+                              className="text-xs text-[#A3A3A3] hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <DropMapPicker
+                        destination={toCity || 'Rewa'}
+                        dropCoords={dropCoords}
+                        onSelectCoords={(coords) => {
+                          setDropCoords(coords);
+                          if (toCity) {
+                            setDropAddress((curr) => (curr.trim() === '' ? toCity : curr));
+                          }
+                        }}
+                        onClearCoords={() => setDropCoords(null)}
+                        onClose={() => setShowDropMap(false)}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -757,73 +900,78 @@ export const BookingForm: React.FC<BookingFormProps> = ({
           <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
             <div>
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                Step 3 · Fleet Option
+                {OUTSTATION_ENABLED ? 'Step 3 · Fleet Option' : 'Step 2 · Ride Option'}
               </span>
               <h2 className="text-[20px] font-bold text-white tracking-tight">
                 Select Vehicle
               </h2>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {/* Sedan */}
-              <button
-                type="button"
-                onClick={() => handleVehicleSelect('sedan')}
-                className={`p-3 rounded-xl border text-left transition-all min-h-[102px] flex flex-col justify-between cursor-pointer ${
-                  vehicleType === 'sedan'
-                    ? 'bg-white/10 border-2 border-white text-white'
-                    : 'bg-[#0A0A0A] border-[#262626] text-[#A3A3A3] hover:border-neutral-500'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <SedanIcon className={`w-6 h-4 ${vehicleType === 'sedan' ? 'text-white' : 'text-[#A3A3A3]'}`} />
-                    <span className="font-bold text-sm text-white">Sedan</span>
-                  </div>
-                  {vehicleType === 'sedan' && (
-                    <span className="w-4 h-4 rounded-full bg-white text-black flex items-center justify-center text-[10px]">
-                      <Check className="w-3 h-3 stroke-[3]" />
-                    </span>
-                  )}
-                </div>
-                <div className="text-[11px] text-[#A3A3A3] mt-1 flex items-center gap-2">
-                  <span className="flex items-center gap-1">
-                    <Users className="w-3 h-3" /> 4 Seats
-                  </span>
-                  <span>AC</span>
-                </div>
-                <p className="text-[10px] text-[#A3A3A3] truncate">Dzire, Etios</p>
-              </button>
+            <div className={OUTSTATION_ENABLED ? 'grid grid-cols-2 sm:grid-cols-4 gap-2.5' : 'grid grid-cols-2 gap-2.5'}>
+              {/* Sedan & SUV (Outstation only) */}
+              {OUTSTATION_ENABLED && (
+                <>
+                  {/* Sedan */}
+                  <button
+                    type="button"
+                    onClick={() => handleVehicleSelect('sedan')}
+                    className={`p-3 rounded-xl border text-left transition-all min-h-[102px] flex flex-col justify-between cursor-pointer ${
+                      vehicleType === 'sedan'
+                        ? 'bg-white/10 border-2 border-white text-white'
+                        : 'bg-[#0A0A0A] border-[#262626] text-[#A3A3A3] hover:border-neutral-500'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <SedanIcon className={`w-6 h-4 ${vehicleType === 'sedan' ? 'text-white' : 'text-[#A3A3A3]'}`} />
+                        <span className="font-bold text-sm text-white">Sedan</span>
+                      </div>
+                      {vehicleType === 'sedan' && (
+                        <span className="w-4 h-4 rounded-full bg-white text-black flex items-center justify-center text-[10px]">
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#A3A3A3] mt-1 flex items-center gap-2">
+                      <span className="flex items-center gap-1">
+                        <Users className="w-3 h-3" /> 4 Seats
+                      </span>
+                      <span>AC</span>
+                    </div>
+                    <p className="text-[10px] text-[#A3A3A3] truncate">Dzire, Etios</p>
+                  </button>
 
-              {/* SUV */}
-              <button
-                type="button"
-                onClick={() => handleVehicleSelect('suv')}
-                className={`p-3 rounded-xl border text-left transition-all min-h-[102px] flex flex-col justify-between cursor-pointer ${
-                  vehicleType === 'suv'
-                    ? 'bg-white/10 border-2 border-white text-white'
-                    : 'bg-[#0A0A0A] border-[#262626] text-[#A3A3A3] hover:border-neutral-500'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <SuvIcon className={`w-6 h-4 ${vehicleType === 'suv' ? 'text-white' : 'text-[#A3A3A3]'}`} />
-                    <span className="font-bold text-sm text-white">SUV</span>
-                  </div>
-                  {vehicleType === 'suv' && (
-                    <span className="w-4 h-4 rounded-full bg-white text-black flex items-center justify-center text-[10px]">
-                      <Check className="w-3 h-3 stroke-[3]" />
-                    </span>
-                  )}
-                </div>
-                <div className="text-[11px] text-[#A3A3A3] mt-1 flex items-center gap-2">
-                  <span className="flex items-center gap-1">
-                    <Users className="w-3 h-3" /> 6-7 Seats
-                  </span>
-                  <span>AC</span>
-                </div>
-                <p className="text-[10px] text-[#A3A3A3] truncate">Ertiga, Innova</p>
-              </button>
+                  {/* SUV */}
+                  <button
+                    type="button"
+                    onClick={() => handleVehicleSelect('suv')}
+                    className={`p-3 rounded-xl border text-left transition-all min-h-[102px] flex flex-col justify-between cursor-pointer ${
+                      vehicleType === 'suv'
+                        ? 'bg-white/10 border-2 border-white text-white'
+                        : 'bg-[#0A0A0A] border-[#262626] text-[#A3A3A3] hover:border-neutral-500'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <SuvIcon className={`w-6 h-4 ${vehicleType === 'suv' ? 'text-white' : 'text-[#A3A3A3]'}`} />
+                        <span className="font-bold text-sm text-white">SUV</span>
+                      </div>
+                      {vehicleType === 'suv' && (
+                        <span className="w-4 h-4 rounded-full bg-white text-black flex items-center justify-center text-[10px]">
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#A3A3A3] mt-1 flex items-center gap-2">
+                      <span className="flex items-center gap-1">
+                        <Users className="w-3 h-3" /> 6-7 Seats
+                      </span>
+                      <span>AC</span>
+                    </div>
+                    <p className="text-[10px] text-[#A3A3A3] truncate">Ertiga, Innova</p>
+                  </button>
+                </>
+              )}
 
               {/* Auto */}
               <button
@@ -891,7 +1039,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
           <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-4">
             <div>
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                Step 4 · Addresses
+                {OUTSTATION_ENABLED ? 'Step 4 · Addresses' : 'Step 3 · Addresses'}
               </span>
               <h2 className="text-[20px] font-bold text-white tracking-tight">
                 Pickup & Drop Details
@@ -958,17 +1106,23 @@ export const BookingForm: React.FC<BookingFormProps> = ({
               </div>
             </div>
 
-            {/* Drop Address with search_places(p_city: toCity) */}
+            {/* Drop Address: search_places(p_city: 'Rewa') for in-city, or selected outstation city when OUTSTATION_ENABLED */}
             <div>
               <PlaceSearchInput
                 id="drop-address"
-                label={`Drop Address ${toCity ? `in ${toCity}` : ''}`}
+                label={OUTSTATION_ENABLED ? `Drop Address ${toCity ? `in ${toCity}` : ''}` : 'Drop Address'}
                 required
-                disabled={!toCity}
+                disabled={OUTSTATION_ENABLED ? !toCity : false}
                 value={dropAddress}
                 onChange={setDropAddress}
-                city={toCity || 'Prayagraj'}
-                placeholder={toCity ? `Type 2+ letters in ${toCity} or enter landmark` : 'Select a destination first'}
+                city={OUTSTATION_ENABLED ? (toCity || 'Prayagraj') : 'Rewa'}
+                placeholder={
+                  OUTSTATION_ENABLED
+                    ? toCity
+                      ? `Type 2+ letters in ${toCity} or enter landmark`
+                      : 'Select a destination first'
+                    : 'Type 2+ letters in Rewa or enter landmark'
+                }
               />
             </div>
           </div>
@@ -978,7 +1132,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
             <div className="flex items-center justify-between">
               <div>
                 <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                  Step 5 · Schedule
+                  {OUTSTATION_ENABLED ? 'Step 5 · Schedule' : 'Step 4 · Schedule'}
                 </span>
                 <h2 className="text-[20px] font-bold text-white tracking-tight">
                   Pickup Date & Time
@@ -1028,7 +1182,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
           <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-4">
             <div>
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                Step 6 · Contact
+                {OUTSTATION_ENABLED ? 'Step 6 · Contact' : 'Step 5 · Contact'}
               </span>
               <h2 className="text-[20px] font-bold text-white tracking-tight">
                 Rider Information
@@ -1114,17 +1268,17 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         <button
           type="button"
           onClick={() => setShowMobileFareSummary(true)}
-          className="text-left flex items-center gap-1.5 group cursor-pointer"
+          className="text-left flex items-center gap-1.5 group cursor-pointer min-w-0 flex-1"
         >
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1">
-              <span className="text-xl font-extrabold text-[#F59E0B] leading-none tabular-nums">
-                {fare !== null ? formatRupees(fare) : fareLoading ? 'Calculating...' : 'Select route'}
+              <span className="text-xl font-extrabold text-[#F59E0B] leading-none tabular-nums truncate">
+                {fare !== null ? formatRupees(fare) : fareLoading ? 'Calculating...' : fareError ? 'Fare unavailable' : 'Select route'}
               </span>
-              <ChevronUp className="w-4 h-4 text-[#A3A3A3] group-hover:text-white transition-transform" />
+              <ChevronUp className="w-4 h-4 text-[#A3A3A3] group-hover:text-white transition-transform shrink-0" />
             </div>
-            <span className="text-[10px] text-[#A3A3A3] block mt-0.5">
-              Tolls included · Tap for details
+            <span className="text-[10px] text-[#A3A3A3] block mt-0.5 truncate">
+              {isInCity ? 'Pay the driver after the ride · Details' : 'Tolls included · Tap for details'}
             </span>
           </div>
         </button>
@@ -1133,7 +1287,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         <button
           type="submit"
           disabled={!isFormValid || isSubmitting || fare === null || Boolean(fareError)}
-          className={`px-5 py-2.5 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md disabled:cursor-not-allowed ${
+          className={`shrink-0 px-4 sm:px-5 py-2.5 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md disabled:cursor-not-allowed ${
             isFormValid && !isSubmitting && fare !== null && !fareError
               ? 'bg-white hover:bg-neutral-200 active:bg-neutral-300 text-black'
               : 'bg-neutral-800 text-neutral-500 border border-[#262626]'

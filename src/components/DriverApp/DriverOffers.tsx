@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { supabase } from '../../lib/supabase';
+import { supabase, OUTSTATION_DESTINATIONS } from '../../lib/supabase';
+import { OUTSTATION_ENABLED } from '../../config';
 import { formatRupees, formatISTSchedule } from '../../utils/format';
 import { TripAlertsCard } from '../TripAlertsCard';
 import { 
@@ -36,6 +37,8 @@ interface OfferTripItem {
   assignment_status?: string;
   pickup_lat?: number | null;
   pickup_lng?: number | null;
+  drop_lat?: number | null;
+  drop_lng?: number | null;
 }
 
 interface DriverOffersProps {
@@ -51,6 +54,23 @@ interface DriverOffersProps {
   } | null;
   onSignOut: () => void;
 }
+
+const OUTSTATION_CITY_SET = new Set(
+  OUTSTATION_DESTINATIONS.map((d) => d.destination.toLowerCase())
+);
+
+const isOutstationOffer = (item: OfferTripItem): boolean => {
+  const vType = (item.vehicle_type || '').toLowerCase();
+  const toCity = (item.to_city || '').trim().toLowerCase();
+  const tripType = (item.trip_type || '').toLowerCase();
+  if (vType === 'sedan' || vType === 'suv' || vType === 'tempo') {
+    return true;
+  }
+  if (OUTSTATION_CITY_SET.has(toCity) || tripType === 'round_trip') {
+    return true;
+  }
+  return false;
+};
 
 export const DriverOffers: React.FC<DriverOffersProps> = ({
   owner,
@@ -71,6 +91,9 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
   const touchStartY = useRef<number>(0);
   const [pullOffset, setPullOffset] = useState<number>(0);
 
+  const driverVehicleType = (vehicle?.vehicle_type || '').toLowerCase();
+  const isInCityDriver = driverVehicleType === 'auto' || driverVehicleType === 'bike';
+
   // Fetch offers or accepted trips via database RPCs
   const fetchOffersOrTrips = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
@@ -89,7 +112,12 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
         if (error) {
           throw new Error(error.message || 'Failed to fetch offers.');
         }
-        setItems((data as OfferTripItem[]) || []);
+        const rawOffers = (data as OfferTripItem[]) || [];
+        // Keep sedan and SUV offer handling in place; do not show outstation offers to auto or bike drivers
+        const visibleOffers = isInCityDriver
+          ? rawOffers.filter((offer) => !isOutstationOffer(offer))
+          : rawOffers;
+        setItems(visibleOffers);
       } else {
         // Accepted Trips: call supabase.rpc('get_my_trips')
         const { data, error } = await supabase.rpc('get_my_trips');
@@ -106,7 +134,7 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
       setIsRefreshing(false);
       setPullOffset(0);
     }
-  }, [activeTab]);
+  }, [activeTab, isInCityDriver]);
 
   useEffect(() => {
     fetchOffersOrTrips();
@@ -332,7 +360,9 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
           </p>
           <p className="text-xs text-[#A3A3A3] max-w-xs mx-auto">
             {activeTab === 'offered'
-              ? 'New outstation ride requests assigned to your vehicle will appear here. Pull down to refresh.'
+              ? (isInCityDriver || !OUTSTATION_ENABLED
+                  ? 'New ride requests assigned to your vehicle will appear here. Pull down to refresh.'
+                  : 'New outstation ride requests assigned to your vehicle will appear here. Pull down to refresh.')
               : 'Trip offers you accept will show here along with rider name and phone.'}
           </p>
           {activeTab === 'offered' && (
@@ -452,7 +482,7 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
                           Drop
                         </div>
                         <div className="text-base font-bold text-white leading-tight">
-                          {toCity || 'Outstation'}
+                          {toCity || (isInCityDriver || !OUTSTATION_ENABLED ? 'Destination' : 'Outstation')}
                         </div>
                       </div>
                     </div>
@@ -492,7 +522,7 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
                         <MapPin className="w-4 h-4 text-white shrink-0 mt-0.5" />
                         <div>
                           <span className="text-[#A3A3A3] block text-[11px] uppercase font-semibold tracking-wider">Pickup Address</span>
-                          <span className="text-neutral-200">{pickupAddr}</span>
+                          <span className="text-neutral-200 block">{pickupAddr}</span>
                           {row.pickup_lat != null && row.pickup_lng != null && (
                             <a
                               href={`https://www.google.com/maps?q=${row.pickup_lat},${row.pickup_lng}`}
@@ -513,7 +543,18 @@ export const DriverOffers: React.FC<DriverOffersProps> = ({
                         <MapPin className="w-4 h-4 text-[#A3A3A3] shrink-0 mt-0.5" />
                         <div>
                           <span className="text-[#A3A3A3] block text-[11px] uppercase font-semibold tracking-wider">Drop Address</span>
-                          <span className="text-neutral-200">{dropAddr}</span>
+                          <span className="text-neutral-200 block">{dropAddr}</span>
+                          {row.drop_lat != null && row.drop_lng != null && (
+                            <a
+                              href={`https://www.google.com/maps?q=${row.drop_lat},${row.drop_lng}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F59E0B] hover:text-[#fbbf24] transition-colors mt-1 underline underline-offset-2 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open drop in Maps</span>
+                            </a>
+                          )}
                         </div>
                       </div>
                     )}

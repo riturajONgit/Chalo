@@ -37,6 +37,8 @@ interface ConfirmationScreenProps {
   pickupWhen: string;
   pickupLat?: number | null;
   pickupLng?: number | null;
+  dropLat?: number | null;
+  dropLng?: number | null;
   onBookAnother: () => void;
   onCheckBooking?: (code: string, phone: string) => void;
   isGuestBooking?: boolean;
@@ -56,6 +58,8 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
   pickupWhen,
   pickupLat,
   pickupLng,
+  dropLat,
+  dropLng,
   onBookAnother,
   onCheckBooking,
   isGuestBooking = false,
@@ -174,10 +178,11 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
       : vehicleType === 'bike'
       ? 'Bike (Two-Wheeler Taxi)'
       : 'Sedan (4 Seater, AC)';
+  const isInCityBooking = vehicleType === 'auto' || vehicleType === 'bike';
   const tripLabel = tripType === 'round_trip' ? 'Round Trip' : 'One Way';
   const tripSubLabel = tripType === 'round_trip' ? 'Car stays with you until return' : 'Get dropped off';
 
-  const shareText = `*Chalo Cab Booking Confirmation*\n` +
+  const shareText = `${isInCityBooking ? '*Chalo Ride Booking Confirmation*' : '*Chalo Cab Booking Confirmation*'}\n` +
     `Booking Code: *${bookingCode}*\n` +
     `Route: ${fromCity} ➔ ${toCity} (${tripLabel} · ${tripSubLabel})\n` +
     `Vehicle: ${vehicleLabel}\n` +
@@ -185,7 +190,7 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
     `Pickup Address: ${pickupAddress}\n` +
     `Drop Address: ${dropAddress}\n` +
     `Rider: ${riderName} (${riderPhone})\n` +
-    `Fare: ${formatRupees(fare)} (Pay after trip)\n\n` +
+    `Fare: ${formatRupees(fare)} (${isInCityBooking ? 'Pay the driver after the ride' : 'Pay after trip'})\n\n` +
     `Save this code. Our team will confirm your driver on WhatsApp.`;
 
   const handleShare = async () => {
@@ -240,7 +245,9 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
           Booking Confirmed!
         </h1>
         <p className="text-sm text-[#A3A3A3] mt-1">
-          Your outstation cab request has been registered.
+          {isInCityBooking
+            ? 'Your ride request has been registered.'
+            : 'Your outstation cab request has been registered.'}
         </p>
 
         {/* Large Booking Code Display */}
@@ -277,12 +284,21 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
           Directly under the booking code, with label "Tolls, state tax and driver allowance included"
         */}
         <div className="mt-4 pt-4 border-t border-[#262626] flex items-center justify-between text-left">
-          <div>
-            <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-              Tolls, state tax and driver allowance included
-            </span>
-            <p className="text-[11px] text-[#A3A3A3] mt-0.5">Pay directly to driver after trip</p>
-          </div>
+          {isInCityBooking ? (
+            <div>
+              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
+                Fixed Fare
+              </span>
+              <p className="text-xs text-white font-medium mt-0.5">Pay the driver after the ride</p>
+            </div>
+          ) : (
+            <div>
+              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
+                Tolls, state tax and driver allowance included
+              </span>
+              <p className="text-[11px] text-[#A3A3A3] mt-0.5">Pay directly to driver after trip</p>
+            </div>
+          )}
           <div className="text-right shrink-0">
             <span className="text-[32px] font-bold text-[#F59E0B] leading-none tabular-nums block">
               {formatRupees(fare)}
@@ -328,74 +344,82 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
           </div>
         </div>
 
-        {/* Full Included & Not Included lists below with hanging indents */}
-        <div className="mt-4 pt-4 border-t border-[#262626] space-y-4 text-left">
-          {/* Included in your fare */}
-          <div>
-            <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#22c55e] flex items-center gap-1.5 mb-2.5">
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>Included in your fare</span>
-            </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#A3A3A3]">
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left">AC vehicle and driver</span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left">Fuel</span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left">Tolls (included in the fare)</span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left">State tax</span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left">Permits</span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left">Driver allowance</span>
+        {/* In-city concise note vs Outstation Included & Not Included lists */}
+        {isInCityBooking ? (
+          <div className="mt-4 pt-4 border-t border-[#262626] text-left">
+            <p className="text-xs text-[#A3A3A3] leading-relaxed">
+              Fare includes the driver and the route. Waiting time and extra stops are not included.
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 pt-4 border-t border-[#262626] space-y-4 text-left">
+            {/* Included in your fare */}
+            <div>
+              <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#22c55e] flex items-center gap-1.5 mb-2.5">
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Included in your fare</span>
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#A3A3A3]">
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left">AC vehicle and driver</span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left">Fuel</span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left">Tolls (included in the fare)</span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left">State tax</span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left">Permits</span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left">Driver allowance</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Not included with left-aligned hanging indent */}
-          <div>
-            <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#EF4444] flex items-center gap-1.5 mb-2.5">
-              <X className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>Not included</span>
-            </h4>
-            <div className="grid grid-cols-1 gap-2.5 text-xs text-[#A3A3A3]">
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left leading-relaxed">Parking</span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left leading-relaxed">
-                  Extra kilometres beyond the route: ₹17/km for Sedan, ₹20/km for SUV
-                </span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left leading-relaxed">
-                  Extra hours beyond the booked time: ₹100/hr for Sedan, ₹150/hr for SUV
-                </span>
-              </div>
-              <div className="flex items-start gap-2.5 text-left">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
-                <span className="flex-1 text-left leading-relaxed">
-                  Night travel after 11 PM: ₹200 per night
-                </span>
+            {/* Not included with left-aligned hanging indent */}
+            <div>
+              <h4 className="text-[11px] uppercase tracking-wider font-semibold text-[#EF4444] flex items-center gap-1.5 mb-2.5">
+                <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Not included</span>
+              </h4>
+              <div className="grid grid-cols-1 gap-2.5 text-xs text-[#A3A3A3]">
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left leading-relaxed">Parking</span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left leading-relaxed">
+                    Extra kilometres beyond the route: ₹17/km for Sedan, ₹20/km for SUV
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left leading-relaxed">
+                    Extra hours beyond the booked time: ₹100/hr for Sedan, ₹150/hr for SUV
+                  </span>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                  <span className="flex-1 text-left leading-relaxed">
+                    Night travel after 11 PM: ₹200 per night
+                  </span>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Ride Details Card: Route line, vehicle pill */}
@@ -487,6 +511,17 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
             <div>
               <p className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3]">Drop Address</p>
               <p className="text-white font-medium">{dropAddress}</p>
+              {dropLat != null && dropLng != null && (
+                <a
+                  href={`https://www.google.com/maps?q=${dropLat},${dropLng}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F59E0B] hover:text-white transition-colors mt-1 underline underline-offset-2 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open drop in Maps</span>
+                </a>
+              )}
             </div>
           </div>
         </div>

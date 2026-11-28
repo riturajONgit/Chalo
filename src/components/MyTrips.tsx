@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { supabase, CHALO_WHATSAPP_NUMBER } from '../lib/supabase';
+import { OUTSTATION_ENABLED } from '../config';
 import { formatRupees, formatISTSchedule, cleanPhone } from '../utils/format';
 import { 
   Car, 
@@ -18,7 +19,8 @@ import {
   User, 
   MessageSquare,
   AlertTriangle,
-  ArrowRight
+  ArrowRight,
+  ExternalLink
 } from 'lucide-react';
 import { VehicleIcon } from './VehicleIcons';
 
@@ -37,6 +39,8 @@ export interface MyBookingItem {
   vehicle_reg: string | null;
   pickup_lat?: number | null;
   pickup_lng?: number | null;
+  drop_lat?: number | null;
+  drop_lng?: number | null;
 }
 
 interface MyTripsProps {
@@ -276,7 +280,9 @@ export const MyTrips: React.FC<MyTripsProps> = ({ onCheckBooking, currentUserPho
           </div>
           <p className="text-base font-bold text-white">No trips yet</p>
           <p className="text-xs text-[#A3A3A3] max-w-sm mx-auto">
-            Book an outstation cab above. Your confirmed trips and live driver updates will show up here.
+            {OUTSTATION_ENABLED
+              ? 'Book an outstation cab above. Your confirmed trips and live driver updates will show up here.'
+              : 'Book an auto or bike above. Your confirmed trips and live driver updates will show up here.'}
           </p>
         </div>
       )}
@@ -326,7 +332,11 @@ export const MyTrips: React.FC<MyTripsProps> = ({ onCheckBooking, currentUserPho
                   <span className="text-xl sm:text-2xl font-bold text-[#F59E0B] tabular-nums block leading-none">
                     {formatRupees(trip.fare_quote)}
                   </span>
-                  <span className="text-[10px] text-[#A3A3A3] font-medium">Tolls included</span>
+                  <span className="text-[10px] text-[#A3A3A3] font-medium">
+                    {tripVehicle === 'auto' || tripVehicle === 'bike'
+                      ? 'Pay the driver after the ride'
+                      : 'Tolls included'}
+                  </span>
                 </div>
               </div>
 
@@ -349,12 +359,34 @@ export const MyTrips: React.FC<MyTripsProps> = ({ onCheckBooking, currentUserPho
                       Pickup ({trip.from_city})
                     </span>
                     <span className="text-white font-medium block">{trip.pickup_address}</span>
+                    {trip.pickup_lat != null && trip.pickup_lng != null && (
+                      <a
+                        href={`https://www.google.com/maps?q=${trip.pickup_lat},${trip.pickup_lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F59E0B] hover:text-white transition-colors mt-0.5 underline underline-offset-2 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open pickup in Maps</span>
+                      </a>
+                    )}
                   </div>
                   <div>
                     <span className="text-[10px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
                       Drop ({trip.to_city})
                     </span>
                     <span className="text-white font-medium block">{trip.drop_address}</span>
+                    {trip.drop_lat != null && trip.drop_lng != null && (
+                      <a
+                        href={`https://www.google.com/maps?q=${trip.drop_lat},${trip.drop_lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F59E0B] hover:text-white transition-colors mt-0.5 underline underline-offset-2 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open drop in Maps</span>
+                      </a>
+                    )}
                   </div>
                 </div>
               </div>
