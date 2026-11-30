@@ -29,6 +29,27 @@ import { formatRupees, isValidIndianPhone, cleanPhone, formatFriendlyDate } from
 import { SedanIcon, SuvIcon, AutoIcon, BikeIcon, VehicleIcon } from './VehicleIcons';
 import { PlaceSearchInput } from './PlaceSearchInput';
 import { DropMapPicker, getDestinationCenter } from './DropMapPicker';
+import { InCityPinMap } from './InCityPinMap';
+
+function calculateEstimatedDistanceKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const R = 6371;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 1.3 * 10) / 10;
+}
 
 interface BookingFormProps {
   onSuccess: (bookingData: {
@@ -84,9 +105,11 @@ export const BookingForm: React.FC<BookingFormProps> = ({
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [locationError, setLocationError] = useState<string | null>(null);
 
-  // Drop Map Picker State (In-city)
+  // Drop Map Picker State (Outstation / legacy in-city) & In-city Pin Map State
   const [showDropMap, setShowDropMap] = useState<boolean>(false);
   const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [mapUnavailable, setMapUnavailable] = useState<boolean>(false);
+  const isPinMode = !OUTSTATION_ENABLED;
 
   // Tapping "Use my current location" calls navigator.geolocation.getCurrentPosition with enableHighAccuracy: true and 15s timeout
   const handleGetCurrentLocation = () => {
@@ -263,10 +286,12 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     }
   }, []);
 
-  // Load destinations immediately on mount (defaults to Auto in-city) and whenever vehicle changes
+  // Load destinations only when OUTSTATION_ENABLED is true (in-city uses map pins)
   useEffect(() => {
-    loadDestinations(vehicleType);
-  }, [vehicleType, loadDestinations]);
+    if (!isPinMode) {
+      loadDestinations(vehicleType);
+    }
+  }, [isPinMode, vehicleType, loadDestinations]);
 
   // When OUTSTATION_ENABLED is false: show bookable=true, plus greyed-out "Coming soon" for bookable=false under 20 km
   const currentDestinations: DestinationItem[] = OUTSTATION_ENABLED
@@ -291,7 +316,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     setSubmitError(null);
   };
 
-  // Fetch live fare quote via RPC - strictly required from quote_fare RPC, never hardcoded
+  // Fetch live fare quote via RPC - strictly required from quote_fare RPC, never hardcoded (Outstation)
   const fetchFare = useCallback(async (dest: string, vehicle: VehicleType, trip: TripType) => {
     if (!dest) {
       setFare(null);
@@ -333,15 +358,102 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     }
   }, []);
 
-  // Re-fetch fare on route/vehicle/trip change
+  // Fetch live fare quote from pickup & drop map pins (In-city mode)
+  const fareRequestIdRef = useRef<number>(0);
+
+  const fetchPointsFare = useCallback(
+    async (
+      vehicle: VehicleType,
+      pickup: { lat: number; lng: number },
+      drop: { lat: number; lng: number }
+    ) => {
+      const requestId = ++fareRequestIdRef.current;
+      setFareLoading(true);
+      setFareError(null);
+
+      try {
+        const { data, error } = await supabase.rpc('quote_fare_points', {
+          p_vehicle: vehicle,
+          p_pickup_lat: pickup.lat,
+          p_pickup_lng: pickup.lng,
+          p_drop_lat: drop.lat,
+          p_drop_lng: drop.lng,
+        });
+
+        if (requestId !== fareRequestIdRef.current) return;
+
+        if (error) {
+          throw new Error(error.message || 'Fare calculation unavailable. Please try again.');
+        }
+
+        if (data === null || data === undefined) {
+          setFare(null);
+          setFareError('Pick both points inside Rewa city, up to 20 km.');
+          return;
+        }
+
+        const numericFare = typeof data === 'number' ? data : Number(data);
+        if (isNaN(numericFare) || numericFare <= 0) {
+          setFare(null);
+          setFareError('Pick both points inside Rewa city, up to 20 km.');
+          return;
+        }
+
+        setFare(numericFare);
+        setFareError(null);
+      } catch (err: any) {
+        if (requestId !== fareRequestIdRef.current) return;
+        console.warn('quote_fare_points notice:', err);
+        setFare(null);
+        setFareError(err?.message || 'Fare unavailable. Please check your connection and try again.');
+      } finally {
+        if (requestId === fareRequestIdRef.current) {
+          setFareLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Re-fetch fare on route/vehicle/trip change (Outstation) or 300ms debounced pin change (In-city)
   useEffect(() => {
+    if (isPinMode) {
+      if (!pickupCoords || !dropCoords) {
+        fareRequestIdRef.current += 1;
+        setFare(null);
+        setFareError(null);
+        setFareLoading(false);
+        return;
+      }
+
+      setFareLoading(true);
+      setFareError(null);
+      const timerId = window.setTimeout(() => {
+        fetchPointsFare(vehicleType, pickupCoords, dropCoords);
+      }, 300);
+
+      return () => {
+        window.clearTimeout(timerId);
+      };
+    }
+
     if (toCity) {
       fetchFare(toCity, vehicleType, tripType);
     } else {
       setFare(null);
       setFareError(null);
     }
-  }, [toCity, vehicleType, tripType, fetchFare]);
+  }, [isPinMode, toCity, vehicleType, tripType, pickupCoords, dropCoords, fetchFare, fetchPointsFare]);
+
+  const estimatedDistanceKm =
+    isPinMode && pickupCoords && dropCoords
+      ? calculateEstimatedDistanceKm(
+          pickupCoords.lat,
+          pickupCoords.lng,
+          dropCoords.lat,
+          dropCoords.lng
+        )
+      : null;
 
   // Validation
   const cleanedPhone = cleanPhone(riderPhone);
@@ -356,11 +468,12 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     return !isNaN(pickedDate.getTime()) && pickedDate.getTime() > Date.now() - 60000;
   })();
 
-  const isDestinationBookable = Boolean(selectedDestItem && selectedDestItem.bookable);
+  const isDestinationBookable = isPinMode
+    ? Boolean(pickupCoords && dropCoords)
+    : Boolean(selectedDestItem && selectedDestItem.bookable);
 
-  const isFormValid = 
-    Boolean(toCity) &&
-    isDestinationBookable &&
+  const isFormValid =
+    (isPinMode ? Boolean(pickupCoords && dropCoords) : Boolean(toCity) && isDestinationBookable) &&
     isPickupValid &&
     isDropValid &&
     isNameValid &&
@@ -376,10 +489,12 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     e.preventDefault();
     setSubmitError(null);
 
-    const currentItem = currentDestinations.find((d) => d.destination === toCity);
-    if (currentItem && !currentItem.bookable) {
-      setSubmitError('This route is coming soon. Please choose a nearer destination.');
-      return;
+    if (!isPinMode) {
+      const currentItem = currentDestinations.find((d) => d.destination === toCity);
+      if (currentItem && !currentItem.bookable) {
+        setSubmitError('This route is coming soon. Please choose a nearer destination.');
+        return;
+      }
     }
 
     if (!isFormValid || fare === null || Boolean(fareError)) return;
@@ -390,21 +505,43 @@ export const BookingForm: React.FC<BookingFormProps> = ({
     try {
       const isoTimestamp = new Date(pickupWhen).toISOString();
 
-      const { data, error } = await supabase.rpc('create_booking_with_points', {
-        p_name: riderName.trim(),
-        p_phone: cleanedPhone,
-        p_pickup: pickupAddress.trim(),
-        p_drop: dropAddress.trim(),
-        p_from: FROM_CITY,
-        p_to: toCity,
-        p_vehicle: vehicleType,
-        p_trip: tripType,
-        p_when: isoTimestamp,
-        p_pickup_lat: pickupCoords ? pickupCoords.lat : null,
-        p_pickup_lng: pickupCoords ? pickupCoords.lng : null,
-        p_drop_lat: dropCoords ? dropCoords.lat : null,
-        p_drop_lng: dropCoords ? dropCoords.lng : null,
-      });
+      let data: any;
+      let error: any;
+
+      if (isPinMode && pickupCoords && dropCoords) {
+        const res = await supabase.rpc('create_booking_points', {
+          p_name: riderName.trim(),
+          p_phone: cleanedPhone,
+          p_pickup: pickupAddress.trim(),
+          p_drop: dropAddress.trim(),
+          p_vehicle: vehicleType,
+          p_when: isoTimestamp,
+          p_pickup_lat: pickupCoords.lat,
+          p_pickup_lng: pickupCoords.lng,
+          p_drop_lat: dropCoords.lat,
+          p_drop_lng: dropCoords.lng,
+        });
+        data = res.data;
+        error = res.error;
+      } else {
+        const res = await supabase.rpc('create_booking_with_points', {
+          p_name: riderName.trim(),
+          p_phone: cleanedPhone,
+          p_pickup: pickupAddress.trim(),
+          p_drop: dropAddress.trim(),
+          p_from: FROM_CITY,
+          p_to: toCity,
+          p_vehicle: vehicleType,
+          p_trip: tripType,
+          p_when: isoTimestamp,
+          p_pickup_lat: pickupCoords ? pickupCoords.lat : null,
+          p_pickup_lng: pickupCoords ? pickupCoords.lng : null,
+          p_drop_lat: dropCoords ? dropCoords.lat : null,
+          p_drop_lng: dropCoords ? dropCoords.lng : null,
+        });
+        data = res.data;
+        error = res.error;
+      }
 
       if (error) {
         throw new Error(error.message || 'Booking could not be created');
@@ -426,7 +563,7 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         pickupAddress: pickupAddress.trim(),
         dropAddress: dropAddress.trim(),
         fromCity: FROM_CITY,
-        toCity: toCity,
+        toCity: isPinMode ? FROM_CITY : toCity,
         vehicleType: vehicleType,
         tripType: tripType,
         pickupWhen: isoTimestamp,
@@ -474,21 +611,25 @@ export const BookingForm: React.FC<BookingFormProps> = ({
             <div className="w-2.5 h-2.5 rounded-full border-2 border-[#F59E0B] bg-[#141414]" />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div>
               <span className="text-[10px] uppercase tracking-wider font-semibold text-[#A3A3A3] block leading-none">
                 Pickup
               </span>
-              <span className="text-sm font-bold text-white leading-tight">
-                Rewa
+              <span className="text-sm font-bold text-white leading-tight block truncate">
+                {isPinMode
+                  ? pickupAddress.trim() || (pickupCoords ? 'Pickup pin set' : 'Set pickup on map')
+                  : 'Rewa'}
               </span>
             </div>
             <div>
               <span className="text-[10px] uppercase tracking-wider font-semibold text-[#A3A3A3] block leading-none">
                 Drop
               </span>
-              <span className="text-sm font-bold text-white leading-tight">
-                {toCity || 'Select destination'}
+              <span className="text-sm font-bold text-white leading-tight block truncate">
+                {isPinMode
+                  ? dropAddress.trim() || (dropCoords ? 'Drop pin set' : 'Set drop on map')
+                  : toCity || 'Select destination'}
               </span>
             </div>
             <div className="flex items-center gap-2 pt-0.5">
@@ -505,7 +646,13 @@ export const BookingForm: React.FC<BookingFormProps> = ({
 
         {/* Fare Display */}
         <div className="text-right shrink-0">
-          {!toCity ? (
+          {isPinMode && (!pickupCoords || !dropCoords) ? (
+            <span className="text-xs text-[#A3A3A3] block max-w-[165px]">
+              {mapUnavailable
+                ? 'Pick points on the map to see your fare'
+                : 'Set pickup and drop on the map'}
+            </span>
+          ) : !isPinMode && !toCity ? (
             <span className="text-xs text-[#A3A3A3] block">Select destination</span>
           ) : fareLoading ? (
             <div className="flex items-center gap-2 text-[#A3A3A3] py-2">
@@ -517,7 +664,13 @@ export const BookingForm: React.FC<BookingFormProps> = ({
               <span className="text-sm font-semibold text-[#EF4444] block">Unavailable</span>
               <button
                 type="button"
-                onClick={() => fetchFare(toCity, vehicleType, tripType)}
+                onClick={() => {
+                  if (isPinMode && pickupCoords && dropCoords) {
+                    fetchPointsFare(vehicleType, pickupCoords, dropCoords);
+                  } else if (!isPinMode) {
+                    fetchFare(toCity, vehicleType, tripType);
+                  }
+                }}
                 className="text-xs text-[#F59E0B] hover:text-white font-medium inline-flex items-center gap-1 mt-1 cursor-pointer"
               >
                 <RefreshCw className="w-3 h-3" />
@@ -529,8 +682,13 @@ export const BookingForm: React.FC<BookingFormProps> = ({
               <span className="text-[32px] font-bold text-[#F59E0B] leading-none tabular-nums block">
                 {formatRupees(fare)}
               </span>
-              <span className="block text-[11px] text-[#A3A3A3] font-medium mt-1 max-w-[155px] sm:max-w-[200px]">
-                {isInCity ? 'Pay the driver after the ride' : 'Tolls, state tax and driver allowance included'}
+              {isPinMode && estimatedDistanceKm !== null && (
+                <span className="block text-[11px] text-white font-medium mt-1">
+                  Estimated distance: {estimatedDistanceKm.toFixed(1)} km
+                </span>
+              )}
+              <span className="block text-[11px] text-[#A3A3A3] font-medium mt-0.5 max-w-[165px] sm:max-w-[200px]">
+                {isInCity ? 'Pay the driver after the ride.' : 'Tolls, state tax and driver allowance included'}
               </span>
             </div>
           ) : null}
@@ -546,7 +704,13 @@ export const BookingForm: React.FC<BookingFormProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => fetchFare(toCity, vehicleType, tripType)}
+            onClick={() => {
+              if (isPinMode && pickupCoords && dropCoords) {
+                fetchPointsFare(vehicleType, pickupCoords, dropCoords);
+              } else if (!isPinMode) {
+                fetchFare(toCity, vehicleType, tripType);
+              }
+            }}
             className="text-xs text-[#EF4444] hover:text-white font-semibold underline underline-offset-2 shrink-0 cursor-pointer"
           >
             Retry
@@ -554,11 +718,11 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         </div>
       )}
 
-      {/* Included in your fare & Not included (outstation) vs short in-city note */}
+      {/* Included in your fare & Not included (outstation only); in-city shows concise payment line */}
       {isInCity ? (
-        <div className="pt-1">
+        <div className="pt-0.5">
           <p className="text-xs text-[#A3A3A3] leading-relaxed">
-            Fare includes the driver and the route. Waiting time and extra stops are not included.
+            Pay the driver after the ride.
           </p>
         </div>
       ) : (
@@ -723,178 +887,203 @@ export const BookingForm: React.FC<BookingFormProps> = ({
             </div>
           )}
 
-          {/* SECTION 2: Destination */}
-          <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
-            <div>
-              <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
-                {OUTSTATION_ENABLED ? 'Step 2 · Route Selection' : 'Step 1 · Route Selection'}
-              </span>
-              <h2 className="text-[20px] font-bold text-white tracking-tight">
-                {OUTSTATION_ENABLED ? 'Destination City' : 'Destination'}
-              </h2>
-            </div>
-
-            <div className="space-y-3">
+          {/* SECTION 2: In-city Map Pin Picker OR Outstation Destination Dropdown */}
+          {isPinMode ? (
+            <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
               <div>
-                <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] mb-1.5">
-                  {OUTSTATION_ENABLED ? 'Pickup City' : 'City'}
-                </label>
-                <div className="px-3.5 py-3 rounded-lg bg-[#0A0A0A] border border-[#262626] text-white text-sm font-medium flex items-center justify-between">
-                  <span>Rewa (M.P.)</span>
-                  <span className="text-[11px] text-[#A3A3A3]">Origin</span>
-                </div>
+                <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
+                  Step 1 · Route on Map
+                </span>
+                <h2 className="text-[20px] font-bold text-white tracking-tight">
+                  Set Pickup & Drop Pins
+                </h2>
               </div>
 
+              <InCityPinMap
+                pickupCoords={pickupCoords}
+                dropCoords={dropCoords}
+                onSetPickup={(coords) => {
+                  setPickupCoords(coords);
+                  setSubmitError(null);
+                }}
+                onSetDrop={(coords) => {
+                  setDropCoords(coords);
+                  setSubmitError(null);
+                }}
+                onMapUnavailable={setMapUnavailable}
+              />
+            </div>
+          ) : (
+            <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
               <div>
-                <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] mb-1.5">
-                  {OUTSTATION_ENABLED ? 'Destination City' : 'Destination'} <span className="text-[#F59E0B]">*</span>
-                </label>
-                <div className="relative">
-                  <select
-                    value={toCity}
-                    disabled={destinationsLoading && currentDestinations.length === 0}
-                    onChange={(e) => {
-                      const chosen = e.target.value;
-                      const item = currentDestinations.find((d) => d.destination === chosen);
-                      if (item && !item.bookable) {
-                        setSubmitError('This route is coming soon. Please choose a nearer destination.');
-                        return;
-                      }
-                      const previousCity = toCity;
-                      setToCity(chosen);
-                      if (OUTSTATION_ENABLED && !isInCity) {
-                        setDropAddress('');
-                        setDropCoords(null);
-                      } else if (chosen) {
-                        // Centre the map on the chosen destination and drop the pin at its approximate centre
-                        const [centerLat, centerLng] = getDestinationCenter(chosen);
-                        setDropCoords({ lat: centerLat, lng: centerLng });
-                        // Pre-fill Drop address with the destination name if empty (or still matching previous destination)
-                        setDropAddress((curr) =>
-                          curr.trim() === '' || curr.trim() === previousCity ? chosen : curr
-                        );
-                      } else {
-                        setDropCoords(null);
-                      }
-                      setSubmitError(null);
-                    }}
-                    className={`w-full px-3.5 py-3 rounded-lg bg-[#0A0A0A] border ${
-                      destinationsError ? 'border-[#EF4444]/60' : !toCity ? 'border-[#F59E0B]' : 'border-[#262626]'
-                    } text-white font-medium text-sm focus:outline-none focus:ring-1 focus:ring-white min-h-[48px] appearance-none cursor-pointer pr-10 disabled:opacity-60`}
-                  >
-                    <option value="" disabled={Boolean(toCity)} className="bg-[#141414] text-[#A3A3A3]">
-                      {destinationsLoading && currentDestinations.length === 0
-                        ? '-- Loading destinations... --'
-                        : '-- Select Destination --'}
-                    </option>
-                    {currentDestinations.map((item) => (
-                      <option
-                        key={item.destination}
-                        value={item.destination}
-                        disabled={!item.bookable}
-                        className={
-                          item.bookable
-                            ? 'bg-[#141414] text-white font-medium'
-                            : 'bg-[#141414] text-neutral-500 font-normal'
-                        }
-                      >
-                        {item.destination} ({item.km} km){!item.bookable ? ' — Coming soon' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-[#A3A3A3]">
-                    {destinationsLoading ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B]" />
-                    ) : (
-                      <ArrowRight className="w-4 h-4" />
-                    )}
+                <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
+                  Step 2 · Route Selection
+                </span>
+                <h2 className="text-[20px] font-bold text-white tracking-tight">
+                  Destination City
+                </h2>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] mb-1.5">
+                    Pickup City
+                  </label>
+                  <div className="px-3.5 py-3 rounded-lg bg-[#0A0A0A] border border-[#262626] text-white text-sm font-medium flex items-center justify-between">
+                    <span>Rewa (M.P.)</span>
+                    <span className="text-[11px] text-[#A3A3A3]">Origin</span>
                   </div>
                 </div>
 
-                {/* Destination count or error with Retry button */}
-                {destinationsError ? (
-                  <div className="mt-2 p-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-[#EF4444] text-xs flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>{destinationsError}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => loadDestinations(vehicleType)}
-                      className="text-xs font-semibold text-white bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded-md inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] mb-1.5">
+                    Destination City <span className="text-[#F59E0B]">*</span>
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={toCity}
+                      disabled={destinationsLoading && currentDestinations.length === 0}
+                      onChange={(e) => {
+                        const chosen = e.target.value;
+                        const item = currentDestinations.find((d) => d.destination === chosen);
+                        if (item && !item.bookable) {
+                          setSubmitError('This route is coming soon. Please choose a nearer destination.');
+                          return;
+                        }
+                        const previousCity = toCity;
+                        setToCity(chosen);
+                        if (OUTSTATION_ENABLED && !isInCity) {
+                          setDropAddress('');
+                          setDropCoords(null);
+                        } else if (chosen) {
+                          const [centerLat, centerLng] = getDestinationCenter(chosen);
+                          setDropCoords({ lat: centerLat, lng: centerLng });
+                          setDropAddress((curr) =>
+                            curr.trim() === '' || curr.trim() === previousCity ? chosen : curr
+                          );
+                        } else {
+                          setDropCoords(null);
+                        }
+                        setSubmitError(null);
+                      }}
+                      className={`w-full px-3.5 py-3 rounded-lg bg-[#0A0A0A] border ${
+                        destinationsError ? 'border-[#EF4444]/60' : !toCity ? 'border-[#F59E0B]' : 'border-[#262626]'
+                      } text-white font-medium text-sm focus:outline-none focus:ring-1 focus:ring-white min-h-[48px] appearance-none cursor-pointer pr-10 disabled:opacity-60`}
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Retry</span>
-                    </button>
+                      <option value="" disabled={Boolean(toCity)} className="bg-[#141414] text-[#A3A3A3]">
+                        {destinationsLoading && currentDestinations.length === 0
+                          ? '-- Loading destinations... --'
+                          : '-- Select Destination --'}
+                      </option>
+                      {currentDestinations.map((item) => (
+                        <option
+                          key={item.destination}
+                          value={item.destination}
+                          disabled={!item.bookable}
+                          className={
+                            item.bookable
+                              ? 'bg-[#141414] text-white font-medium'
+                              : 'bg-[#141414] text-neutral-500 font-normal'
+                          }
+                        >
+                          {item.destination} ({item.km} km){!item.bookable ? ' — Coming soon' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-[#A3A3A3]">
+                      {destinationsLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B]" />
+                      ) : (
+                        <ArrowRight className="w-4 h-4" />
+                      )}
+                    </div>
                   </div>
-                ) : destinationsLoading ? (
-                  <p className="mt-1.5 text-xs text-[#A3A3A3]">
-                    Loading destinations for {activeVehicleDisplayName}...
-                  </p>
-                ) : (
-                  <p className="mt-1.5 text-xs text-[#A3A3A3]">
-                    {bookableDestinationsCount}{' '}
-                    {bookableDestinationsCount === 1 ? 'destination' : 'destinations'} available for{' '}
-                    {activeVehicleDisplayName}
-                  </p>
-                )}
 
-                {/* Pick drop on map (in-city rides) */}
-                {isInCity && (
-                  <div className="mt-2.5 space-y-2">
-                    {!showDropMap ? (
-                      <div className="space-y-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowDropMap(true);
+                  {/* Destination count or error with Retry button */}
+                  {destinationsError ? (
+                    <div className="mt-2 p-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-[#EF4444] text-xs flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{destinationsError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => loadDestinations(vehicleType)}
+                        className="text-xs font-semibold text-white bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded-md inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
+                    </div>
+                  ) : destinationsLoading ? (
+                    <p className="mt-1.5 text-xs text-[#A3A3A3]">
+                      Loading destinations for {activeVehicleDisplayName}...
+                    </p>
+                  ) : (
+                    <p className="mt-1.5 text-xs text-[#A3A3A3]">
+                      {bookableDestinationsCount}{' '}
+                      {bookableDestinationsCount === 1 ? 'destination' : 'destinations'} available for{' '}
+                      {activeVehicleDisplayName}
+                    </p>
+                  )}
+
+                  {/* Pick drop on map (when OUTSTATION_ENABLED with auto/bike selected) */}
+                  {isInCity && (
+                    <div className="mt-2.5 space-y-2">
+                      {!showDropMap ? (
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowDropMap(true);
+                              if (toCity) {
+                                setDropAddress((curr) => (curr.trim() === '' ? toCity : curr));
+                              }
+                            }}
+                            className="text-xs text-white hover:text-[#F59E0B] font-medium inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-transparent hover:bg-white/5 border border-white/15 transition-colors cursor-pointer"
+                          >
+                            <MapPin className="w-3.5 h-3.5 text-[#F59E0B]" />
+                            <span>Pick drop on map</span>
+                          </button>
+
+                          {dropCoords && (
+                            <div className="flex items-center justify-between gap-2 px-1">
+                              <span className="text-xs text-[#22c55e] font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span>Drop pin set</span>
+                                <span className="text-[11px] font-normal font-mono text-[#A3A3A3]">
+                                  {dropCoords.lat.toFixed(5)}, {dropCoords.lng.toFixed(5)}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDropCoords(null)}
+                                className="text-xs text-[#A3A3A3] hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <DropMapPicker
+                          destination={toCity || 'Rewa'}
+                          dropCoords={dropCoords}
+                          onSelectCoords={(coords) => {
+                            setDropCoords(coords);
                             if (toCity) {
                               setDropAddress((curr) => (curr.trim() === '' ? toCity : curr));
                             }
                           }}
-                          className="text-xs text-white hover:text-[#F59E0B] font-medium inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-transparent hover:bg-white/5 border border-white/15 transition-colors cursor-pointer"
-                        >
-                          <MapPin className="w-3.5 h-3.5 text-[#F59E0B]" />
-                          <span>Pick drop on map</span>
-                        </button>
-
-                        {dropCoords && (
-                          <div className="flex items-center justify-between gap-2 px-1">
-                            <span className="text-xs text-[#22c55e] font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span>Drop pin set</span>
-                              <span className="text-[11px] font-normal font-mono text-[#A3A3A3]">
-                                {dropCoords.lat.toFixed(5)}, {dropCoords.lng.toFixed(5)}
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setDropCoords(null)}
-                              className="text-xs text-[#A3A3A3] hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
-                            >
-                              Clear
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <DropMapPicker
-                        destination={toCity || 'Rewa'}
-                        dropCoords={dropCoords}
-                        onSelectCoords={(coords) => {
-                          setDropCoords(coords);
-                          if (toCity) {
-                            setDropAddress((curr) => (curr.trim() === '' ? toCity : curr));
-                          }
-                        }}
-                        onClearCoords={() => setDropCoords(null)}
-                        onClose={() => setShowDropMap(false)}
-                      />
-                    )}
-                  </div>
-                )}
+                          onClearCoords={() => setDropCoords(null)}
+                          onClose={() => setShowDropMap(false)}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* SECTION 3: Vehicle Class */}
           <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-5 shadow-md space-y-3">
@@ -1060,42 +1249,42 @@ export const BookingForm: React.FC<BookingFormProps> = ({
 
               {/* Use my current location button */}
               <div className="mt-2.5">
-                {pickupCoords ? (
-                  <div className="flex items-center justify-between px-1 py-0.5">
-                    <span className="text-xs font-semibold text-[#22c55e] flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Location captured</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleClearLocation}
-                      className="text-xs text-[#A3A3A3] hover:text-white underline underline-offset-2 cursor-pointer transition-colors"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                ) : (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={handleGetCurrentLocation}
-                      disabled={isLocating}
-                      className="text-xs text-white hover:text-[#F59E0B] font-medium flex items-center gap-1.5 py-1 px-2 rounded-lg bg-transparent hover:bg-white/5 border border-white/10 transition-colors cursor-pointer"
-                    >
-                      {isLocating ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F59E0B]" />
-                          <span>Detecting GPS location...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Crosshair className="w-3.5 h-3.5 text-[#F59E0B]" />
-                          <span>Use my current location</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleGetCurrentLocation}
+                    disabled={isLocating}
+                    className="text-xs text-white hover:text-[#F59E0B] font-medium flex items-center gap-1.5 py-1 px-2 rounded-lg bg-transparent hover:bg-white/5 border border-white/10 transition-colors cursor-pointer"
+                  >
+                    {isLocating ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#F59E0B]" />
+                        <span>Detecting GPS location...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Crosshair className="w-3.5 h-3.5 text-[#F59E0B]" />
+                        <span>Use my current location</span>
+                      </>
+                    )}
+                  </button>
+
+                  {pickupCoords && (
+                    <div className="flex items-center gap-2.5 px-1">
+                      <span className="text-xs font-semibold text-[#22c55e] flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Location captured</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearLocation}
+                        className="text-xs text-[#A3A3A3] hover:text-white underline underline-offset-2 cursor-pointer transition-colors"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 {locationError && (
                   <p className="mt-1.5 text-xs text-[#EF4444] flex items-center gap-1.5 px-1 animate-in fade-in">
@@ -1272,13 +1461,41 @@ export const BookingForm: React.FC<BookingFormProps> = ({
         >
           <div className="min-w-0">
             <div className="flex items-center gap-1">
-              <span className="text-xl font-extrabold text-[#F59E0B] leading-none tabular-nums truncate">
-                {fare !== null ? formatRupees(fare) : fareLoading ? 'Calculating...' : fareError ? 'Fare unavailable' : 'Select route'}
+              <span
+                className={`${
+                  fare !== null
+                    ? 'text-xl font-extrabold text-[#F59E0B]'
+                    : fareError
+                    ? 'text-sm font-bold text-[#EF4444]'
+                    : 'text-sm font-bold text-[#F59E0B]'
+                } leading-tight tabular-nums truncate`}
+              >
+                {fare !== null
+                  ? formatRupees(fare)
+                  : fareLoading
+                  ? 'Calculating...'
+                  : fareError
+                  ? 'Fare unavailable'
+                  : isPinMode
+                  ? mapUnavailable
+                    ? 'Pick points on the map to see your fare'
+                    : 'Set pickup and drop on the map'
+                  : 'Select route'}
               </span>
               <ChevronUp className="w-4 h-4 text-[#A3A3A3] group-hover:text-white transition-transform shrink-0" />
             </div>
             <span className="text-[10px] text-[#A3A3A3] block mt-0.5 truncate">
-              {isInCity ? 'Pay the driver after the ride · Details' : 'Tolls included · Tap for details'}
+              {isPinMode
+                ? fare !== null && estimatedDistanceKm !== null
+                  ? `Estimated distance: ${estimatedDistanceKm.toFixed(1)} km · Details`
+                  : fareError
+                  ? fareError
+                  : mapUnavailable
+                  ? 'Map unavailable'
+                  : 'Pay the driver after the ride.'
+                : isInCity
+                ? 'Pay the driver after the ride. · Details'
+                : 'Tolls included · Tap for details'}
             </span>
           </div>
         </button>

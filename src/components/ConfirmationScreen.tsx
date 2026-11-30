@@ -289,7 +289,7 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
               <span className="text-[11px] uppercase tracking-wider font-semibold text-[#A3A3A3] block">
                 Fixed Fare
               </span>
-              <p className="text-xs text-white font-medium mt-0.5">Pay the driver after the ride</p>
+              <p className="text-xs text-white font-medium mt-0.5">Pay the driver after the ride.</p>
             </div>
           ) : (
             <div>
@@ -344,14 +344,8 @@ export const ConfirmationScreen: React.FC<ConfirmationScreenProps> = ({
           </div>
         </div>
 
-        {/* In-city concise note vs Outstation Included & Not Included lists */}
-        {isInCityBooking ? (
-          <div className="mt-4 pt-4 border-t border-[#262626] text-left">
-            <p className="text-xs text-[#A3A3A3] leading-relaxed">
-              Fare includes the driver and the route. Waiting time and extra stops are not included.
-            </p>
-          </div>
-        ) : (
+        {/* Outstation Included & Not Included lists only (removed for in-city rides) */}
+        {!isInCityBooking && (
           <div className="mt-4 pt-4 border-t border-[#262626] space-y-4 text-left">
             {/* Included in your fare */}
             <div>
